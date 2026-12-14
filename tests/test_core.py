@@ -411,14 +411,29 @@ class ExclusiveInputTests(unittest.TestCase):
         self.assertEqual([ch.key for ch in to_unmute], ["mic.earthworks"])
         self.assertEqual(pref, "mic.earthworks")
 
-        # All mics intentionally muted -> stays muted on device switch
+        # All mics intentionally muted by user -> stays muted on device switch
         to_mute, to_unmute, pref = reconcile_exclusive_inputs(
             (ew_muted, cetra_muted),
             default_source_name="mic.earthworks",
             prev_default_source_name="omni_unified_cetra_mic",
             cetra_buds=0,
+            muted_all_by_user=True,
         )
         self.assertEqual((to_mute, to_unmute, pref), ([], [], None))
+
+        # Active USB mic unplugged (hub disconnected) -> new default Built-in Mic MUST unmute!
+        bi_muted = self._make_input("mic.builtin", muted=True)
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (bi_muted, cetra_muted),
+            default_source_name="mic.builtin",
+            prev_default_source_name="mic.earthworks",
+            preferred_key="mic.earthworks",
+            cetra_buds=0,
+            muted_all_by_user=False,
+        )
+        self.assertEqual(to_mute, [])
+        self.assertEqual([ch.key for ch in to_unmute], ["mic.builtin"])
+        self.assertEqual(pref, "mic.builtin")
 
 
 class OmniCetraStateTests(unittest.TestCase):

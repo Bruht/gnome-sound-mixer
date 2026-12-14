@@ -79,6 +79,7 @@ class MixerWindow(Adw.ApplicationWindow):
         self._pending_show_timeout_id: int | None = None
         self._last_unmuted_input_key: str | None = None
         self._prev_default_source_name: str = ""
+        self._muted_all_inputs_by_user = False
 
         # Auto-hide on focus loss so the mixer never lingers behind windows or in Alt+Tab.
         self._had_focus_since_show = False
@@ -499,9 +500,12 @@ class MixerWindow(Adw.ApplicationWindow):
             prev_default_source_name=self._prev_default_source_name,
             preferred_key=self._last_unmuted_input_key,
             cetra_buds=state.cetra_buds,
+            muted_all_by_user=self._muted_all_inputs_by_user,
         )
         self._prev_default_source_name = state.default_source_name
         self._last_unmuted_input_key = next_preferred
+        if next_preferred is not None:
+            self._muted_all_inputs_by_user = False
         if to_mute or to_unmute:
             def _apply_mic_handoff() -> None:
                 for ch in to_mute:
@@ -613,6 +617,7 @@ class MixerWindow(Adw.ApplicationWindow):
 
         if channel.kind == "input":
             if not muted:
+                self._muted_all_inputs_by_user = False
                 self._last_unmuted_input_key = channel.key
                 others = [ch for ch in self._state.inputs if ch.key != channel.key and not ch.muted]
 
@@ -623,6 +628,9 @@ class MixerWindow(Adw.ApplicationWindow):
 
                 self._run_backend_action(_unmute_exclusive)
                 return
+            other_unmuted = any(ch.key != channel.key and not ch.muted for ch in self._state.inputs)
+            if not other_unmuted:
+                self._muted_all_inputs_by_user = True
             if self._last_unmuted_input_key == channel.key:
                 self._last_unmuted_input_key = None
 

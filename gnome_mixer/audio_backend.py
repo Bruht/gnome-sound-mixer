@@ -22,12 +22,9 @@ def reconcile_exclusive_inputs(
     prev_default_source_name: str = "",
     preferred_key: str | None = None,
     cetra_buds: int | None = None,
+    muted_all_by_user: bool = False,
 ) -> tuple[list[AudioChannel], list[AudioChannel], str | None]:
     """Return (to_mute, to_unmute, next_preferred) enforcing one active mic + graceful handoff."""
-    unmuted = [ch for ch in inputs if not ch.muted]
-    if not unmuted:
-        return [], [], None
-
     by_key = {ch.key: ch for ch in inputs}
     default_ch = by_key.get(default_source_name)
     default_switched = (
@@ -35,17 +32,34 @@ def reconcile_exclusive_inputs(
         and bool(default_source_name)
         and default_source_name != prev_default_source_name
     )
+    unmuted = [ch for ch in inputs if not ch.muted]
+
+    # If the previously active mic was unplugged (e.g. USB hub disconnected), unmuted becomes empty
+    # even though the user never muted all mics: unmute the new default mic automatically.
+    active_was_unplugged = (
+        not unmuted
+        and not muted_all_by_user
+        and (default_switched or (preferred_key is not None and preferred_key not in by_key))
+    )
+
+    if not unmuted and not active_was_unplugged:
+        return [], [], None
+
     active_went_in_case = any(is_cetra_hidden_in_case(ch.key, cetra_buds) for ch in unmuted)
 
-    # Transfer the live mic gracefully when default source switches or the active Cetra mic is cased.
-    if (default_switched or active_went_in_case) and default_ch is not None and not is_cetra_hidden_in_case(default_ch.key, cetra_buds):
+    # Transfer the live mic gracefully when default switches, active mic is unplugged, or Cetra is cased.
+    if (
+        (default_switched or active_went_in_case or active_was_unplugged)
+        and default_ch is not None
+        and not is_cetra_hidden_in_case(default_ch.key, cetra_buds)
+    ):
         to_mute = [ch for ch in unmuted if ch.key != default_ch.key]
         to_unmute = [default_ch] if default_ch.muted else []
         return to_mute, to_unmute, default_ch.key
 
     # Otherwise only intervene if more than one microphone is currently unmuted.
     if len(unmuted) <= 1:
-        return [], [], unmuted[0].key
+        return [], [], (unmuted[0].key if unmuted else None)
 
     unmuted_keys = {ch.key for ch in unmuted}
     if preferred_key and preferred_key in unmuted_keys:
