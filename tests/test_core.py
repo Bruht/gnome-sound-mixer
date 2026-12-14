@@ -27,6 +27,8 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_app_name("Google Chrome"), "Chrome")
         self.assertEqual(normalize_app_name("Telegram Desktop"), "Telegram")
         self.assertEqual(normalize_app_name("SomeGame_Client.exe"), "Some Game")
+        self.assertEqual(normalize_app_name("Chromium", binary_name="ChatGPT"), "ChatGPT")
+        self.assertEqual(normalize_app_name("Chromium", binary_name="chromium"), "Chromium")
         self.assertEqual(normalize_app_name("", node_name="alsa_playback.spotify"), "Spotify")
         self.assertEqual(normalize_app_name(""), "Application")
 

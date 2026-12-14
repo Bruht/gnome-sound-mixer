@@ -27,6 +27,7 @@ _KNOWN_APP_NAMES: dict[str, str] = {
     "spotify": "Spotify",
     "discord": "Discord",
     "vesktop": "Vesktop",
+    "chatgpt": "ChatGPT",
     "obs": "OBS Studio",
     "resolve": "DaVinci Resolve",
     "audacity": "Audacity",
@@ -57,6 +58,16 @@ def normalize_app_name(
 ) -> str:
     """Return a clean, human-readable application name for a playback stream."""
     raw = (app_name or "").strip()
+    bin_clean = (binary_name or "").strip()
+    # Many Electron apps report generic "Chromium" as application.name; prefer the real binary.
+    if raw.lower() in ("chromium", "electron") and bin_clean and bin_clean.lower() not in (
+        "chromium",
+        "chromium-browser",
+        "chrome",
+        "google-chrome",
+        "electron",
+    ):
+        raw = bin_clean
     if not raw and node_name:
         raw = node_name.strip()
         if raw.startswith("alsa_playback."):
