@@ -1,0 +1,107 @@
+/* Modern GNOME / libadwaita vertical mixer styling */
+
+.mixer-board {
+    padding: 16px 18px 18px 18px;
+}
+
+.mixer-section-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.72;
+    margin-left: 2px;
+}
+
+.mixer-divider {
+    margin-top: 28px;
+    margin-bottom: 4px;
+    opacity: 0.55;
+}
+
+.channel-strip {
+    padding: 12px 9px 10px 9px;
+    border-radius: 14px;
+}
+
+.empty-strip-card {
+    padding: 18px 16px;
+    border-radius: 14px;
+    opacity: 0.65;
+}
+
+.strip-percent {
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.strip-percent.is-amplified {
+    color: var(--warning-color);
+}
+
+.strip-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.mixer-fader trough {
+    min-width: 8px;
+    border-radius: 999px;
+}
+
+.mixer-fader highlight {
+    min-width: 8px;
+    border-radius: 999px;
+}
+
+.mixer-fader slider {
+    min-width: 20px;
+    min-height: 20px;
+    border-radius: 999px;
+}
+
+.slider-wave {
+    color: var(--accent-color);
+}
+
+.channel-strip.is-muted .mixer-fader {
+    opacity: 0.42;
+}
+
+.channel-strip.is-muted .strip-percent {
+    opacity: 0.48;
+}
+
+.strip-controls .strip-btn {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 5px 5px;
+    min-height: 27px;
+    min-width: 0;
+}
+
+.strip-controls button.strip-btn.strip-default-active,
+.strip-controls button.strip-btn.strip-default-active:checked {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+
+.strip-controls button.strip-btn.strip-mono-active,
+.strip-controls button.strip-btn.strip-mono-active:checked {
+    background-color: color-mix(in srgb, var(--window-fg-color) 82%, transparent);
+    color: var(--window-bg-color);
+}
+
+.strip-controls button.strip-btn.strip-mute-active,
+.strip-controls button.strip-btn.strip-mute-active:checked {
+    background-color: var(--destructive-bg-color);
+    color: var(--destructive-fg-color);
+}
+
+.error-banner {
+    padding: 10px 16px;
+    background-color: var(--destructive-bg-color);
+    color: var(--destructive-fg-color);
+    font-weight: 600;
+}

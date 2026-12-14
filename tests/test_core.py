@@ -1,0 +1,351 @@
+"""Unit tests for name normalization, PipeWire JSON parsing, and config storage."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from gnome_mixer.audio_backend import (
+    parse_state_from_payloads,
+    parse_volume_map,
+    reconcile_exclusive_inputs,
+)
+from gnome_mixer.cast_backend import (
+    decode_cast_payload,
+    encode_cast_message,
+    parse_avahi_cast_output,
+)
+from gnome_mixer.config import ConfigStore, MixerConfig
+from gnome_mixer.normalize import normalize_app_name, normalize_card_name, normalize_device_name
+
+
+class NormalizationTests(unittest.TestCase):
+    def test_app_name_normalization(self) -> None:
+        self.assertEqual(normalize_app_name("PipeWire ALSA [ytm-rs]"), "YouTube Music")
+        self.assertEqual(normalize_app_name("PathOfExileSteam.exe"), "Path Of Exile")
+        self.assertEqual(normalize_app_name("Google Chrome"), "Chrome")
+        self.assertEqual(normalize_app_name("Telegram Desktop"), "Telegram")
+        self.assertEqual(normalize_app_name("SomeGame_Client.exe"), "Some Game")
+        self.assertEqual(normalize_app_name("", node_name="alsa_playback.spotify"), "Spotify")
+        self.assertEqual(normalize_app_name(""), "Application")
+
+    def test_device_name_normalization(self) -> None:
+        self.assertEqual(normalize_device_name("Earthworks", is_input=True), "Earthworks")
+        self.assertEqual(normalize_device_name("Built-in Audio Analog Stereo", is_input=True), "Built-in Mic")
+        self.assertEqual(normalize_device_name("Built-in Audio Analog Stereo", is_input=False), "Built-in Audio")
+        self.assertEqual(normalize_device_name("ROG_Cetra_(Omni_Unified)", is_input=False), "ROG Cetra")
+        self.assertEqual(normalize_device_name("Speaker", is_input=False), "Speaker")
+
+    def test_card_name_normalization(self) -> None:
+        self.assertEqual(
+            normalize_card_name("GB203 High Definition Audio Controller"),
+            "GB203 Audio",
+        )
+        self.assertEqual(normalize_card_name("Built-in Audio"), "Built-in Audio")
+
+
+class ParsingTests(unittest.TestCase):
+    def test_volume_map_balanced_and_unbalanced(self) -> None:
+        avg, chans, balanced = parse_volume_map(
+            {"front-left": {"value_percent": "80%"}, "front-right": {"value_percent": "80%"}}
+        )
+        self.assertEqual((avg, chans, balanced), (80, (80, 80), True))
+
+        avg2, chans2, balanced2 = parse_volume_map(
+            {"front-left": {"value_percent": "40%"}, "front-right": {"value_percent": "90%"}}
+        )
+        self.assertEqual((avg2, chans2, balanced2), (65, (40, 90), False))
+
+    def test_monitor_sources_filtered_and_cards_parsed(self) -> None:
+        state = parse_state_from_payloads(
+            info={
+                "default_sink_name": "sink.speaker",
+                "default_source_name": "source.earthworks",
+            },
+            sinks_raw=[
+                {
+                    "index": 10,
+                    "name": "sink.speaker",
+                    "description": "Speaker",
+                    "mute": False,
+                    "volume": {
+                        "front-left": {"value_percent": "100%"},
+                        "front-right": {"value_percent": "100%"},
+                    },
+                    "properties": {},
+                }
+            ],
+            sources_raw=[
+                {
+                    "index": 20,
+                    "name": "source.earthworks",
+                    "description": "Earthworks",
+                    "mute": False,
+                    "volume": {"mono": {"value_percent": "55%"}},
+                    "properties": {},
+                },
+                {
+                    "index": 21,
+                    "name": "sink.speaker.monitor",
+                    "description": "Monitor of Speaker",
+                    "monitor_of_sink": "sink.speaker",
+                    "mute": False,
+                    "volume": {"front-left": {"value_percent": "100%"}},
+                    "properties": {},
+                },
+            ],
+            sink_inputs_raw=[
+                {
+                    "index": 30,
+                    "sink": 10,
+                    "mute": False,
+                    "volume": {
+                        "front-left": {"value_percent": "100%"},
+                        "front-right": {"value_percent": "100%"},
+                    },
+                    "properties": {
+                        "application.name": "PipeWire ALSA [ytm-rs]",
+                        "media.name": "ALSA Playback",
+                    },
+                }
+            ],
+            cards_raw=[
+                {
+                    "index": 1,
+                    "name": "card.builtin",
+                    "active_profile": "output:hdmi-stereo",
+                    "properties": {"device.description": "Built-in Audio"},
+                    "profiles": {
+                        "off": {"description": "Off", "available": True},
+                        "output:hdmi-stereo": {"description": "HDMI", "available": True},
+                        "output:unavailable": {"description": "Dead", "available": False},
+                    },
+                }
+            ],
+        )
+
+        self.assertEqual(len(state.outputs), 1)
+        self.assertTrue(state.outputs[0].is_default)
+        self.assertEqual(len(state.inputs), 1)
+        self.assertEqual(state.inputs[0].display_name, "Earthworks")
+        self.assertTrue(state.inputs[0].is_mono_hardware)
+        self.assertEqual(len(state.apps), 1)
+        self.assertEqual(state.apps[0].display_name, "YouTube Music")
+        self.assertTrue(state.apps[0].is_default)
+        self.assertEqual(len(state.cards), 1)
+        self.assertEqual([p.name for p in state.cards[0].profiles], ["output:hdmi-stereo", "off"])
+
+
+class ConfigStoreTests(unittest.TestCase):
+    def test_roundtrip_config_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = ConfigStore(path=Path(tmpdir) / "config.json", sync_gnome=False)
+            cfg = MixerConfig(amplification=True)
+            cfg.set_device_visible("sink.hdmi", False)
+            cfg.remember_device("sink.hdmi", "HDMI", "output")
+            cfg.last_card_profiles["card.1"] = "output:analog-stereo"
+            store.save(cfg)
+
+            loaded = store.load()
+            self.assertTrue(loaded.amplification)
+            self.assertEqual(loaded.max_volume, 150)
+            self.assertFalse(loaded.is_device_visible("sink.hdmi"))
+            self.assertEqual(loaded.last_card_profiles["card.1"], "output:analog-stereo")
+
+
+class CastBackendTests(unittest.TestCase):
+    def test_cast_message_roundtrip(self) -> None:
+        raw = encode_cast_message("urn:x-cast:com.google.cast.receiver", {"type": "GET_STATUS", "requestId": 7})
+        ns, payload = decode_cast_payload(raw[4:])
+        self.assertEqual(ns, "urn:x-cast:com.google.cast.receiver")
+        self.assertEqual(payload, {"type": "GET_STATUS", "requestId": 7})
+
+    def test_avahi_parse_and_deduplicate(self) -> None:
+        sample = (
+            "+;eth0;IPv4;Living-Speaker;_googlecast._tcp;local\n"
+            '=;eth0;IPv4;Living-Speaker;_googlecast._tcp;local;host.local;10.0.0.5;8009;"rs=AUX" "fn=Studio Speaker" "md=Smart Speaker" "id=abc123"\n'
+            '=;wlan0;IPv4;Living-Speaker;_googlecast._tcp;local;host.local;10.0.0.5;8009;"rs=AUX" "fn=Studio Speaker" "md=Smart Speaker" "id=abc123"\n'
+        )
+        devices = parse_avahi_cast_output(sample)
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0].device_id, "abc123")
+        self.assertEqual(devices[0].friendly_name, "Studio Speaker")
+        self.assertEqual(devices[0].status_text, "AUX")
+        self.assertEqual((devices[0].host, devices[0].port), ("10.0.0.5", 8009))
+
+
+class ToggleOverlayTests(unittest.TestCase):
+    def test_toggle_only_hides_when_visible_and_focused(self) -> None:
+        from gnome_mixer.app import should_toggle_hide
+
+        self.assertTrue(should_toggle_hide(is_visible=True, is_active=True))
+        self.assertFalse(should_toggle_hide(is_visible=True, is_active=False))
+        self.assertFalse(should_toggle_hide(is_visible=False, is_active=False))
+
+
+class LevelMeterTests(unittest.TestCase):
+    def test_energy_filters_dc_and_silence_and_detects_signal(self) -> None:
+        import array
+        import math
+        from gnome_mixer.level_meter import compute_normalized_energy
+
+        # Pure silence -> 0
+        self.assertEqual(compute_normalized_energy(array.array("h", [0] * 80).tobytes()), 0.0)
+        # Constant DC offset -> 0 (no false wave on idle mics)
+        self.assertEqual(compute_normalized_energy(array.array("h", [12000] * 80).tobytes()), 0.0)
+        # Real sine wave -> strong normalized energy
+        sine = array.array("h", [int(10000 * math.sin(i * 0.5)) for i in range(80)])
+        energy = compute_normalized_energy(sine.tobytes())
+        self.assertGreater(energy, 0.5)
+        self.assertLessEqual(energy, 1.0)
+
+    def test_input_meter_tags_volume_control_app_id(self) -> None:
+        from gnome_mixer.level_meter import _build_parec_cmd
+        from gnome_mixer.models import AudioChannel
+
+        mic = AudioChannel(
+            kind="input",
+            index=1,
+            key="mic.earthworks",
+            raw_name="Earthworks",
+            display_name="Earthworks",
+            subtitle="Input",
+            volume_percent=60,
+            channel_percents=(60,),
+            muted=False,
+            is_default=True,
+            is_mono_hardware=True,
+            is_balanced=True,
+        )
+        cmd = _build_parec_cmd(mic)
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        self.assertIn("--property=application.id=org.gnome.VolumeControl", cmd)
+        self.assertIn("--stream-name=Peak detect", cmd)
+
+
+class ExclusiveInputTests(unittest.TestCase):
+    def _make_input(self, key: str, muted: bool = False) -> object:
+        from gnome_mixer.models import AudioChannel
+
+        return AudioChannel(
+            kind="input",
+            index=1,
+            key=key,
+            raw_name=key,
+            display_name=key,
+            subtitle="Input",
+            volume_percent=60,
+            channel_percents=(60,),
+            muted=muted,
+            is_default=False,
+            is_mono_hardware=True,
+            is_balanced=True,
+        )
+
+    def test_exclusive_input_and_graceful_handoff(self) -> None:
+        ew = self._make_input("mic.earthworks", muted=False)
+        bi = self._make_input("mic.builtin", muted=False)
+        cetra_muted = self._make_input("omni_unified_cetra_mic", muted=True)
+        cetra_live = self._make_input("omni_unified_cetra_mic", muted=False)
+        ew_muted = self._make_input("mic.earthworks", muted=True)
+
+        # Prefers explicitly unmuted mic when multiple are unmuted
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (ew, bi, cetra_muted),
+            default_source_name="mic.earthworks",
+            preferred_key="mic.builtin",
+        )
+        self.assertEqual([ch.key for ch in to_mute], ["mic.earthworks"])
+        self.assertEqual(to_unmute, [])
+        self.assertEqual(pref, "mic.builtin")
+
+        # Falls back to default source when no explicit preference
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (ew, bi, cetra_muted),
+            default_source_name="mic.earthworks",
+        )
+        self.assertEqual([ch.key for ch in to_mute], ["mic.builtin"])
+        self.assertEqual(to_unmute, [])
+        self.assertEqual(pref, "mic.earthworks")
+
+        # 2 buds -> 1 bud: default switches from Earthworks to Cetra Mic -> transfers unmute cleanly
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (ew, cetra_muted),
+            default_source_name="omni_unified_cetra_mic",
+            prev_default_source_name="mic.earthworks",
+            cetra_buds=1,
+        )
+        self.assertEqual([ch.key for ch in to_mute], ["mic.earthworks"])
+        self.assertEqual([ch.key for ch in to_unmute], ["omni_unified_cetra_mic"])
+        self.assertEqual(pref, "omni_unified_cetra_mic")
+
+        # 1 bud -> 0 buds in case: Cetra Mic cased, default back to Earthworks -> transfers unmute back
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (ew_muted, cetra_live),
+            default_source_name="mic.earthworks",
+            prev_default_source_name="omni_unified_cetra_mic",
+            cetra_buds=0,
+        )
+        self.assertEqual([ch.key for ch in to_mute], ["omni_unified_cetra_mic"])
+        self.assertEqual([ch.key for ch in to_unmute], ["mic.earthworks"])
+        self.assertEqual(pref, "mic.earthworks")
+
+        # All mics intentionally muted -> stays muted on device switch
+        to_mute, to_unmute, pref = reconcile_exclusive_inputs(
+            (ew_muted, cetra_muted),
+            default_source_name="mic.earthworks",
+            prev_default_source_name="omni_unified_cetra_mic",
+            cetra_buds=0,
+        )
+        self.assertEqual((to_mute, to_unmute, pref), ([], [], None))
+
+
+class OmniCetraStateTests(unittest.TestCase):
+    def test_cetra_presence_and_case_hiding(self) -> None:
+        import json
+        import os
+        from gnome_mixer.omni_state import (
+            cetra_status_label,
+            is_cetra_hidden_in_case,
+            read_cetra_buds,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rt = Path(tmpdir)
+            # Missing state file -> None (no hiding on machines without Omni Unified)
+            self.assertIsNone(read_cetra_buds(rt))
+            self.assertFalse(is_cetra_hidden_in_case("omni_unified_cetra", None))
+
+            # Active daemon with 0 buds -> hidden in case
+            (rt / "omni_cetra_state.json").write_text(
+                json.dumps({"buds": 0, "cids": [], "pid": os.getpid(), "ts": 1.0}),
+                encoding="utf-8",
+            )
+            self.assertEqual(read_cetra_buds(rt), 0)
+            self.assertTrue(is_cetra_hidden_in_case("omni_unified_cetra", 0))
+            self.assertTrue(is_cetra_hidden_in_case("omni_unified_cetra_mic", 0))
+            self.assertFalse(is_cetra_hidden_in_case("alsa_output.speaker", 0))
+            self.assertEqual(cetra_status_label("omni_unified_cetra", 0), "In case")
+
+            # Active daemon with 2 buds -> shown with badge
+            (rt / "omni_cetra_state.json").write_text(
+                json.dumps({"buds": 2, "cids": [0, 1], "pid": os.getpid(), "ts": 2.0}),
+                encoding="utf-8",
+            )
+            self.assertEqual(read_cetra_buds(rt), 2)
+            self.assertFalse(is_cetra_hidden_in_case("omni_unified_cetra", 2))
+            self.assertEqual(cetra_status_label("omni_unified_cetra", 2), "2 buds")
+            self.assertEqual(cetra_status_label("omni_unified_cetra_mic", 1), "1 bud")
+
+            # Dead PID -> treated as 0 buds
+            (rt / "omni_cetra_state.json").write_text(
+                json.dumps({"buds": 2, "cids": [0, 1], "pid": 99999999, "ts": 3.0}),
+                encoding="utf-8",
+            )
+            self.assertEqual(read_cetra_buds(rt), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
