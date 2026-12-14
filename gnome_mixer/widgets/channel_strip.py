@@ -165,9 +165,17 @@ class ChannelStrip(Gtk.Box):
             tooltip_parts = [channel.display_name]
             if channel.raw_name and channel.raw_name != channel.display_name:
                 tooltip_parts.append(channel.raw_name)
-            if channel.subtitle and channel.subtitle not in ("Output", "Input"):
+            if channel.is_idle:
+                tooltip_parts.append("Not currently playing — changes apply next time it plays")
+            elif channel.subtitle and channel.subtitle not in ("Output", "Input"):
                 tooltip_parts.append(channel.subtitle)
             self._name_label.set_tooltip_text("\n".join(tooltip_parts))
+
+            # Idle visuals (remembered app not currently playing)
+            if channel.is_idle:
+                self.add_css_class("is-idle")
+            else:
+                self.remove_css_class("is-idle")
 
             # Muted visuals
             if channel.muted:
@@ -202,6 +210,12 @@ class ChannelStrip(Gtk.Box):
             elif channel.kind == "input":
                 self._default_btn.set_tooltip_text(
                     "Default input device" if channel.is_default else "Set as default input"
+                )
+            elif channel.is_idle:
+                self._default_btn.set_tooltip_text(
+                    "Set to 100% for next playback"
+                    if not channel.is_default
+                    else "At 100% for next playback"
                 )
             else:
                 self._default_btn.set_tooltip_text(

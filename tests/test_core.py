@@ -183,6 +183,123 @@ class ToggleOverlayTests(unittest.TestCase):
         self.assertFalse(should_toggle_hide(is_visible=True, is_active=False))
         self.assertFalse(should_toggle_hide(is_visible=False, is_active=False))
 
+    def test_auto_hide_skips_wayland_wm_move_drag(self) -> None:
+        from gnome_mixer.app import should_auto_hide_on_blur
+
+        # Normal click outside after focus was granted -> hides
+        self.assertTrue(
+            should_auto_hide_on_blur(
+                is_visible=True,
+                is_active=False,
+                had_focus_since_show=True,
+                elapsed_since_show=2.0,
+                in_wm_drag=False,
+                pointer_pressed=False,
+            )
+        )
+        # Active HeaderBar move drag on Wayland -> must NOT hide
+        self.assertFalse(
+            should_auto_hide_on_blur(
+                is_visible=True,
+                is_active=False,
+                had_focus_since_show=True,
+                elapsed_since_show=2.0,
+                in_wm_drag=True,
+                pointer_pressed=False,
+            )
+        )
+        # Pointer currently held down inside window -> must NOT hide
+        self.assertFalse(
+            should_auto_hide_on_blur(
+                is_visible=True,
+                is_active=False,
+                had_focus_since_show=True,
+                elapsed_since_show=2.0,
+                in_wm_drag=False,
+                pointer_pressed=True,
+            )
+        )
+
+
+class RollingAppSlotsTests(unittest.TestCase):
+    def _live_app(self, index: int, name: str, vol: int = 100, muted: bool = False) -> object:
+        from gnome_mixer.models import AudioChannel
+
+        return AudioChannel(
+            kind="app",
+            index=index,
+            key=f"sink-input:{index}",
+            raw_name=name,
+            display_name=name,
+            subtitle="",
+            volume_percent=vol,
+            channel_percents=(vol, vol),
+            muted=muted,
+            is_default=(vol == 100),
+            is_mono_hardware=False,
+            is_balanced=True,
+        )
+
+    def test_slots_retain_positions_and_replace_lru_idle_in_place(self) -> None:
+        from gnome_mixer.app_slots import merge_rolling_apps
+
+        # Populate 5 apps over time
+        slots = []
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(1, "YouTube Music", 80),), now=10)
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(2, "Chrome", 70),), now=20)
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(3, "Discord", 90),), now=30)
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(4, "Telegram", 60),), now=40)
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(5, "Path Of Exile", 50),), now=50)
+        self.assertEqual(
+            [c.display_name for c in chs],
+            ["YouTube Music", "Chrome", "Discord", "Telegram", "Path Of Exile"],
+        )
+
+        # YouTube Music plays again later -> stays at index 0, doesn't jump to the end
+        slots, chs, _ = merge_rolling_apps(slots, (self._live_app(11, "YouTube Music", 85),), now=60)
+        self.assertEqual(
+            [c.display_name for c in chs],
+            ["YouTube Music", "Chrome", "Discord", "Telegram", "Path Of Exile"],
+        )
+        self.assertFalse(chs[0].is_idle)
+        self.assertTrue(chs[1].is_idle)
+
+        # 6th app ("Spotify") arrives -> replaces LRU idle slot ("Chrome" at index 1) IN PLACE
+        slots, chs, _ = merge_rolling_apps(
+            slots,
+            (self._live_app(11, "YouTube Music", 85), self._live_app(12, "Spotify", 95)),
+            now=70,
+        )
+        self.assertEqual(
+            [c.display_name for c in chs],
+            ["YouTube Music", "Spotify", "Discord", "Telegram", "Path Of Exile"],
+        )
+
+    def test_expands_beyond_five_when_six_play_simultaneously(self) -> None:
+        from gnome_mixer.app_slots import merge_rolling_apps
+
+        six_live = tuple(self._live_app(i, f"App {i}") for i in range(1, 7))
+        slots, chs, _ = merge_rolling_apps([], six_live, now=100)
+        self.assertEqual(len(chs), 6)
+
+        # When App 2 goes idle, trims back to 5 keeping all 5 live apps in order
+        five_live = tuple(c for c in six_live if c.display_name != "App 2")
+        slots, chs, _ = merge_rolling_apps(slots, five_live, now=110)
+        self.assertEqual([c.display_name for c in chs], ["App 1", "App 3", "App 4", "App 5", "App 6"])
+
+    def test_idle_edit_applies_when_app_resumes(self) -> None:
+        from gnome_mixer.app_slots import merge_rolling_apps
+
+        slots, _chs, _ = merge_rolling_apps([], (self._live_app(1, "YouTube Music", 100),), now=10)
+        # User lowers volume to 45% while idle
+        slots[0].volume_percent = 45
+        slots[0].pending_apply = True
+
+        slots, _chs, pending = merge_rolling_apps(slots, (self._live_app(99, "YouTube Music", 100),), now=20)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0][1].volume_percent, 45)
+        self.assertFalse(slots[0].pending_apply)
+
 
 class LevelMeterTests(unittest.TestCase):
     def test_energy_filters_dc_and_silence_and_detects_signal(self) -> None:

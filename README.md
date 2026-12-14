@@ -7,6 +7,7 @@ A native GTK4 / libadwaita vertical sound mixer overlay for PipeWire on GNOME.
 ## What it does
 
 - **Single-window vertical console** split left to right into **Apps**, **Inputs**, and **Output**
+- **Stable rolling 5-app memory**: keeps at least the last 5 apps in fixed columns across pauses/restarts (replacing only the least-recently-used idle slot in place), with idle faders remaining editable for next playback
 - **Live audio waves** hugging both sides of active sliders so you can see where sound is coming from at a glance (runs only while the window is open)
 - **Per-strip controls** (`DEFAULT | MONO | MUTE`) beneath every vertical fader
 - **Single active microphone** rule: unmuting a mic mutes other mics, muting it mutes all mics, and switching the default mic transfers the active state automatically

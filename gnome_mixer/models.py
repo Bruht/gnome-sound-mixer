@@ -25,6 +25,8 @@ class AudioChannel:
     is_mono_hardware: bool
     is_balanced: bool  # True when all channels share the same volume
     sink_index: int | None = None  # For app streams: currently routed sink index
+    stream_indices: tuple[int, ...] = ()  # All live PipeWire sink-input indices for this app
+    is_idle: bool = False  # True for remembered recent apps not currently playing
     is_network: bool = False  # True for LAN Cast speakers (volume/mute over network)
     max_volume_cap: int | None = None  # Optional hardware ceiling (e.g. 100 for Cast)
     is_running: bool = True  # For inputs: True only when already RUNNING in PipeWire

@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
+from .app_slots import merge_rolling_apps
 from .audio_backend import PipeWireBackend, reconcile_exclusive_inputs
 from .cast_backend import CastBackend
 from .config import ConfigStore, MixerConfig
@@ -29,6 +30,24 @@ APP_ID = "dev.local.GnomeSoundMixer"
 def should_toggle_hide(is_visible: bool, is_active: bool) -> bool:
     """Only hide on Super+G when the window is currently visible AND focused in front."""
     return is_visible and is_active
+
+
+def should_auto_hide_on_blur(
+    is_visible: bool,
+    is_active: bool,
+    had_focus_since_show: bool,
+    elapsed_since_show: float,
+    in_wm_drag: bool,
+    pointer_pressed: bool,
+) -> bool:
+    """Decide whether focus loss should hide the overlay (never hide during a Wayland move/resize)."""
+    if not is_visible or is_active:
+        return False
+    if in_wm_drag or pointer_pressed:
+        return False
+    if not had_focus_since_show and elapsed_since_show < 0.45:
+        return False
+    return True
 
 
 class MixerWindow(Adw.ApplicationWindow):
@@ -65,6 +84,10 @@ class MixerWindow(Adw.ApplicationWindow):
         self._had_focus_since_show = False
         self._shown_at: float = 0.0
         self._blur_hide_timeout_id: int | None = None
+        # Track Wayland WM move/resize grabs (Mutter drops is-active while dragging the HeaderBar).
+        self._pointer_pressed = False
+        self._in_wm_drag = False
+        self._last_press_at: float = 0.0
 
         self._level_monitor = AudioLevelMonitor()
         self._meter_tick_id: int | None = None
@@ -110,6 +133,15 @@ class MixerWindow(Adw.ApplicationWindow):
         key_ctrl = Gtk.EventControllerKey()
         key_ctrl.connect("key-pressed", self._handle_key_pressed)
         self.add_controller(key_ctrl)
+
+        # Capture pointer presses on the window so Wayland move/resize grabs don't trigger blur-hide.
+        drag_watch = Gtk.GestureClick()
+        drag_watch.set_button(0)
+        drag_watch.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        drag_watch.connect("pressed", self._handle_window_press)
+        drag_watch.connect("released", self._handle_window_release)
+        drag_watch.connect("cancel", self._handle_window_cancel)
+        self.add_controller(drag_watch)
 
         self.connect("close-request", self._handle_close)
         self.connect("notify::visible", self._handle_visible_notify)
@@ -183,7 +215,26 @@ class MixerWindow(Adw.ApplicationWindow):
         """Unmap the window completely so it disappears from Alt+Tab and stops live metering."""
         self._cancel_blur_hide()
         self._had_focus_since_show = False
+        self._pointer_pressed = False
+        self._in_wm_drag = False
         self.set_visible(False)
+
+    def _handle_window_press(self, *_args: object) -> None:
+        self._pointer_pressed = True
+        self._last_press_at = time.monotonic()
+        self._cancel_blur_hide()
+
+    def _handle_window_release(self, *_args: object) -> None:
+        self._pointer_pressed = False
+        self._in_wm_drag = False
+
+    def _handle_window_cancel(self, *_args: object) -> None:
+        # On Wayland, starting a HeaderBar move or border resize cancels our click gesture
+        # while Mutter holds the interactive grab and temporarily clears window is-active.
+        if self._pointer_pressed:
+            self._in_wm_drag = True
+            self._pointer_pressed = False
+            self._cancel_blur_hide()
 
     def _cancel_blur_hide(self) -> None:
         if self._blur_hide_timeout_id is not None:
@@ -197,12 +248,19 @@ class MixerWindow(Adw.ApplicationWindow):
 
         if self.is_active():
             self._had_focus_since_show = True
+            self._in_wm_drag = False
             self._cancel_blur_hide()
             return
 
-        # Ignore transient unfocused frames immediately after mapping before Mutter grants focus.
-        elapsed = time.monotonic() - self._shown_at
-        if not self._had_focus_since_show and elapsed < 0.45:
+        now = time.monotonic()
+        if not should_auto_hide_on_blur(
+            is_visible=self.is_visible(),
+            is_active=self.is_active(),
+            had_focus_since_show=self._had_focus_since_show,
+            elapsed_since_show=now - self._shown_at,
+            in_wm_drag=self._in_wm_drag,
+            pointer_pressed=self._pointer_pressed,
+        ):
             return
 
         self._cancel_blur_hide()
@@ -210,7 +268,15 @@ class MixerWindow(Adw.ApplicationWindow):
 
     def _on_blur_hide_timeout(self) -> bool:
         self._blur_hide_timeout_id = None
-        if self.is_visible() and not self.is_active():
+        now = time.monotonic()
+        if should_auto_hide_on_blur(
+            is_visible=self.is_visible(),
+            is_active=self.is_active(),
+            had_focus_since_show=self._had_focus_since_show,
+            elapsed_since_show=now - self._shown_at,
+            in_wm_drag=self._in_wm_drag,
+            pointer_pressed=self._pointer_pressed,
+        ):
             self.hide_overlay()
         return False
 
@@ -360,10 +426,48 @@ class MixerWindow(Adw.ApplicationWindow):
 
     def _apply_state(self, state: MixerState) -> bool:
         self._fetch_in_flight = False
+
+        # Merge live PipeWire app streams into our fixed-position rolling 5-app window.
+        updated_slots, rolled_apps, pending_apply = merge_rolling_apps(
+            self._config.recent_apps,
+            state.apps,
+        )
+        def _slot_sig(items):
+            return [
+                (s.slot_key, s.display_name, s.volume_percent, s.muted, s.pending_apply)
+                for s in items
+            ]
+
+        config_dirty = False
+        if _slot_sig(updated_slots) != _slot_sig(self._config.recent_apps):
+            config_dirty = True
+        self._config.recent_apps = updated_slots
+
+        state = MixerState(
+            apps=rolled_apps,
+            inputs=state.inputs,
+            outputs=state.outputs,
+            cards=state.cards,
+            default_sink_name=state.default_sink_name,
+            default_source_name=state.default_source_name,
+            default_sink_index=state.default_sink_index,
+            cetra_buds=state.cetra_buds,
+            error=state.error,
+        )
         self._state = state
 
+        # Apply any volume/mute adjustments the user made while an app was idle.
+        if pending_apply:
+            max_vol = self._config.max_volume
+
+            def _apply_saved_app_prefs() -> None:
+                for live_ch, saved_slot in pending_apply:
+                    self._backend.set_volume(live_ch, saved_slot.volume_percent, max_vol)
+                    self._backend.set_mute(live_ch, saved_slot.muted)
+
+            self._run_backend_action(_apply_saved_app_prefs)
+
         # Remember active device names & non-off card profiles so Config stays helpful.
-        config_dirty = False
         for ch in state.outputs:
             if self._config.device_labels.get(ch.key) != {"label": ch.display_name, "kind": "output"}:
                 self._config.remember_device(ch.key, ch.display_name, "output")
@@ -423,7 +527,36 @@ class MixerWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _update_idle_app_slot(
+        self,
+        slot_key: str,
+        *,
+        volume_percent: int | None = None,
+        muted: bool | None = None,
+    ) -> None:
+        changed = False
+        for slot in self._config.recent_apps:
+            if slot.slot_key == slot_key:
+                if volume_percent is not None:
+                    slot.volume_percent = max(0, min(self._config.max_volume, volume_percent))
+                    slot.pending_apply = True
+                    changed = True
+                if muted is not None:
+                    slot.muted = muted
+                    slot.pending_apply = True
+                    changed = True
+                break
+        if changed:
+            self._config_store.save(self._config)
+            live_apps = tuple(ch for ch in self._state.apps if not ch.is_idle)
+            _slots, rolled_apps, _pending = merge_rolling_apps(self._config.recent_apps, live_apps)
+            self._state = MixerState(**{**self._state.__dict__, "apps": rolled_apps})
+            self._mixer_view.sync(self._state, self._config)
+
     def _handle_volume_change(self, channel: AudioChannel, percent: int) -> None:
+        if channel.kind == "app" and channel.is_idle:
+            self._update_idle_app_slot(channel.key, volume_percent=percent)
+            return
         if self._cast_backend.handles(channel.key):
             self._run_backend_action(lambda: self._cast_backend.set_volume(channel.key, percent))
             return
@@ -432,6 +565,9 @@ class MixerWindow(Adw.ApplicationWindow):
 
     def _handle_default_click(self, channel: AudioChannel) -> None:
         if self._cast_backend.handles(channel.key):
+            return
+        if channel.kind == "app" and channel.is_idle:
+            self._update_idle_app_slot(channel.key, volume_percent=100)
             return
         if channel.kind == "input":
             any_unmuted = any(not ch.muted for ch in self._state.inputs)
@@ -468,6 +604,9 @@ class MixerWindow(Adw.ApplicationWindow):
             self._mixer_view.sync(self._state, self._config)
 
     def _handle_mute_toggle(self, channel: AudioChannel, muted: bool) -> None:
+        if channel.kind == "app" and channel.is_idle:
+            self._update_idle_app_slot(channel.key, muted=muted)
+            return
         if self._cast_backend.handles(channel.key):
             self._run_backend_action(lambda: self._cast_backend.set_mute(channel.key, muted))
             return

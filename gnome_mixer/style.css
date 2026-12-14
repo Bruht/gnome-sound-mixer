@@ -64,6 +64,15 @@
     color: var(--accent-color);
 }
 
+.channel-strip.is-idle .strip-title,
+.channel-strip.is-idle .strip-percent {
+    opacity: 0.58;
+}
+
+.channel-strip.is-idle .mixer-fader {
+    opacity: 0.62;
+}
+
 .channel-strip.is-muted .mixer-fader {
     opacity: 0.42;
 }

@@ -113,7 +113,7 @@ class _ChannelMeter:
 
 
 def _build_parec_cmd(channel: AudioChannel) -> tuple[str, ...] | None:
-    if channel.is_network:
+    if channel.is_network or channel.is_idle:
         return None
     base = (
         "parec",
@@ -127,7 +127,10 @@ def _build_parec_cmd(channel: AudioChannel) -> tuple[str, ...] | None:
         "--property=application.id=org.gnome.VolumeControl",
     )
     if channel.kind == "app":
-        return (*base, f"--monitor-stream={channel.index}")
+        idx = channel.stream_indices[0] if channel.stream_indices else channel.index
+        if idx < 0:
+            return None
+        return (*base, f"--monitor-stream={idx}")
     if channel.kind == "output":
         return (*base, "-d", f"{channel.key}.monitor")
     if channel.kind == "input":

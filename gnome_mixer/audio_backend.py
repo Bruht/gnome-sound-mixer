@@ -280,6 +280,13 @@ class PipeWireBackend:
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             return MixerState(error=f"Could not read PipeWire audio state: {exc}")
 
+    def _app_indices(self, channel: AudioChannel) -> tuple[int, ...]:
+        if channel.is_idle:
+            return ()
+        if channel.stream_indices:
+            return channel.stream_indices
+        return (channel.index,) if channel.index >= 0 else ()
+
     def set_volume(self, channel: AudioChannel, percent: int, max_percent: int) -> None:
         clamped = max(0, min(max_percent, int(round(percent))))
         value = f"{clamped}%"
@@ -288,7 +295,8 @@ class PipeWireBackend:
         elif channel.kind == "input":
             self._run_cmd(["set-source-volume", channel.key, value])
         else:
-            self._run_cmd(["set-sink-input-volume", str(channel.index), value])
+            for idx in self._app_indices(channel):
+                self._run_cmd(["set-sink-input-volume", str(idx), value])
 
     def center_mono(self, channel: AudioChannel, max_percent: int) -> None:
         """Force all channels on this sink/source/stream to the same balanced percentage."""
@@ -302,7 +310,8 @@ class PipeWireBackend:
         elif channel.kind == "input":
             self._run_cmd(["set-source-mute", channel.key, flag])
         else:
-            self._run_cmd(["set-sink-input-mute", str(channel.index), flag])
+            for idx in self._app_indices(channel):
+                self._run_cmd(["set-sink-input-mute", str(idx), flag])
 
     def set_default(self, channel: AudioChannel, default_sink_name: str = "") -> None:
         """Set device as system default, or reset an app stream to 100% on the default output."""
@@ -311,9 +320,10 @@ class PipeWireBackend:
         elif channel.kind == "input":
             self._run_cmd(["set-default-source", channel.key])
         else:
-            self._run_cmd(["set-sink-input-volume", str(channel.index), "100%"])
-            if default_sink_name:
-                self._run_cmd(["move-sink-input", str(channel.index), default_sink_name])
+            for idx in self._app_indices(channel):
+                self._run_cmd(["set-sink-input-volume", str(idx), "100%"])
+                if default_sink_name:
+                    self._run_cmd(["move-sink-input", str(idx), default_sink_name])
 
     def set_card_profile(self, card_name: str, profile_name: str) -> None:
         self._run_cmd(["set-card-profile", card_name, profile_name])

@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .app_slots import RememberedApp
+
 STANDARD_MAX_VOLUME = 100
 AMPLIFIED_MAX_VOLUME = 150
 
@@ -32,6 +34,8 @@ class MixerConfig:
     mono_locked_keys: set[str] = field(default_factory=set)
     # Cache last seen LAN Cast speakers so cold start connects in ~20ms before mDNS completes.
     known_cast_devices: list[dict[str, object]] = field(default_factory=list)
+    # Fixed-position rolling window of recent apps shown in the Mixer.
+    recent_apps: list[RememberedApp] = field(default_factory=list)
 
     @property
     def max_volume(self) -> int:
@@ -57,6 +61,7 @@ class MixerConfig:
             "last_card_profiles": self.last_card_profiles,
             "mono_locked_keys": sorted(self.mono_locked_keys),
             "known_cast_devices": self.known_cast_devices,
+            "recent_apps": [app.to_dict() for app in self.recent_apps],
         }
 
     @classmethod
@@ -66,6 +71,14 @@ class MixerConfig:
         raw_profiles = data.get("last_card_profiles", {})
         raw_mono = data.get("mono_locked_keys", [])
         raw_cast = data.get("known_cast_devices", [])
+        raw_recent = data.get("recent_apps", [])
+        parsed_recent: list[RememberedApp] = []
+        if isinstance(raw_recent, list):
+            for entry in raw_recent:
+                if isinstance(entry, dict):
+                    item = RememberedApp.from_dict(entry)
+                    if item is not None:
+                        parsed_recent.append(item)
         return cls(
             amplification=bool(data.get("amplification", False)),
             hidden_devices={str(x) for x in raw_hidden} if isinstance(raw_hidden, list) else set(),
@@ -83,6 +96,7 @@ class MixerConfig:
             known_cast_devices=[d for d in raw_cast if isinstance(d, dict)]
             if isinstance(raw_cast, list)
             else [],
+            recent_apps=parsed_recent,
         )
 
 
