@@ -193,36 +193,29 @@ class ChannelStrip(Gtk.Box):
             else:
                 self._pct_label.remove_css_class("is-amplified")
 
-            # DEFAULT button
-            self._default_btn.set_sensitive(not channel.is_network)
-            self._default_btn.set_active(channel.is_default and not channel.is_network)
-            if channel.is_default and not channel.is_network:
-                self._default_btn.add_css_class("strip-default-active")
-            else:
-                self._default_btn.remove_css_class("strip-default-active")
+            # DEFAULT button (shown only on hardware Inputs and Outputs, not Apps)
+            show_default = channel.kind != "app"
+            self._default_btn.set_visible(show_default)
+            if show_default:
+                self._default_btn.set_sensitive(not channel.is_network)
+                self._default_btn.set_active(channel.is_default and not channel.is_network)
+                if channel.is_default and not channel.is_network:
+                    self._default_btn.add_css_class("strip-default-active")
+                else:
+                    self._default_btn.remove_css_class("strip-default-active")
 
-            if channel.is_network:
-                self._default_btn.set_tooltip_text("Network speaker — audio routes via your PC's AUX output")
-            elif channel.kind == "output":
-                self._default_btn.set_tooltip_text(
-                    "Default output device" if channel.is_default else "Set as default output"
-                )
-            elif channel.kind == "input":
-                self._default_btn.set_tooltip_text(
-                    "Default input device" if channel.is_default else "Set as default input"
-                )
-            elif channel.is_idle:
-                self._default_btn.set_tooltip_text(
-                    "Set to 100% for next playback"
-                    if not channel.is_default
-                    else "At 100% for next playback"
-                )
-            else:
-                self._default_btn.set_tooltip_text(
-                    "At 100% on default output"
-                    if channel.is_default
-                    else "Reset to 100% and route to default output"
-                )
+                if channel.is_network:
+                    self._default_btn.set_tooltip_text(
+                        "Network speaker — audio routes via your PC's AUX output"
+                    )
+                elif channel.kind == "output":
+                    self._default_btn.set_tooltip_text(
+                        "Default output device" if channel.is_default else "Set as default output"
+                    )
+                else:
+                    self._default_btn.set_tooltip_text(
+                        "Default input device" if channel.is_default else "Set as default input"
+                    )
 
             # MONO button: disabled on hardware-mono / network speakers; clear toggle on stereo
             can_toggle_mono = not channel.is_mono_hardware and not channel.is_network
