@@ -302,6 +302,37 @@ class RollingAppSlotsTests(unittest.TestCase):
         self.assertEqual(pending[0][1].volume_percent, 45)
         self.assertFalse(slots[0].pending_apply)
 
+    def test_saved_live_volume_restores_when_app_reopens_new_stream_at_100(self) -> None:
+        from gnome_mixer.app_slots import merge_rolling_apps
+
+        # User lowers live YouTube Music stream #10 to 60%
+        slots, chs, _ = merge_rolling_apps([], (self._live_app(10, "YouTube Music", 60),), now=10)
+        seen = {10}
+        self.assertEqual(slots[0].volume_percent, 60)
+
+        # App pauses and closes its PipeWire stream (idle)
+        slots, chs, _ = merge_rolling_apps(slots, (), now=20, seen_stream_indices=seen)
+        seen = set()
+        self.assertTrue(chs[0].is_idle)
+        self.assertEqual(chs[0].volume_percent, 60)
+
+        # App resumes later with a brand-new stream #250 at PipeWire default 100%
+        slots, chs, pending = merge_rolling_apps(
+            slots, (self._live_app(250, "YouTube Music", 100),), now=30, seen_stream_indices=seen
+        )
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0][0].stream_indices, (250,))
+        self.assertEqual(pending[0][1].volume_percent, 60)
+        self.assertEqual(chs[0].volume_percent, 60)
+
+        # External change while SAME stream #250 stays live updates the slot normally
+        seen = {250}
+        slots, chs, pending2 = merge_rolling_apps(
+            slots, (self._live_app(250, "YouTube Music", 75),), now=40, seen_stream_indices=seen
+        )
+        self.assertEqual(pending2, [])
+        self.assertEqual(slots[0].volume_percent, 75)
+
 
 class LevelMeterTests(unittest.TestCase):
     def test_energy_filters_dc_and_silence_and_detects_signal(self) -> None:

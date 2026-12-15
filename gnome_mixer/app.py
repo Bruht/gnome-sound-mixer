@@ -80,6 +80,7 @@ class MixerWindow(Adw.ApplicationWindow):
         self._last_unmuted_input_key: str | None = None
         self._prev_default_source_name: str = ""
         self._muted_all_inputs_by_user = False
+        self._seen_app_stream_indices: set[int] = set()
 
         # Auto-hide on focus loss so the mixer never lingers behind windows or in Alt+Tab.
         self._had_focus_since_show = False
@@ -432,7 +433,11 @@ class MixerWindow(Adw.ApplicationWindow):
         updated_slots, rolled_apps, pending_apply = merge_rolling_apps(
             self._config.recent_apps,
             state.apps,
+            seen_stream_indices=self._seen_app_stream_indices,
         )
+        self._seen_app_stream_indices = {
+            idx for ch in rolled_apps for idx in ch.stream_indices
+        }
         def _slot_sig(items):
             return [
                 (s.slot_key, s.display_name, s.volume_percent, s.muted, s.pending_apply)
@@ -557,10 +562,34 @@ class MixerWindow(Adw.ApplicationWindow):
             self._state = MixerState(**{**self._state.__dict__, "apps": rolled_apps})
             self._mixer_view.sync(self._state, self._config)
 
+    def _record_live_app_pref(
+        self,
+        slot_key: str,
+        *,
+        volume_percent: int | None = None,
+        muted: bool | None = None,
+    ) -> None:
+        changed = False
+        for slot in self._config.recent_apps:
+            if slot.slot_key == slot_key:
+                if volume_percent is not None:
+                    val = max(0, min(self._config.max_volume, int(round(volume_percent))))
+                    if slot.volume_percent != val:
+                        slot.volume_percent = val
+                        changed = True
+                if muted is not None and slot.muted != muted:
+                    slot.muted = muted
+                    changed = True
+                break
+        if changed:
+            self._config_store.save(self._config)
+
     def _handle_volume_change(self, channel: AudioChannel, percent: int) -> None:
-        if channel.kind == "app" and channel.is_idle:
-            self._update_idle_app_slot(channel.key, volume_percent=percent)
-            return
+        if channel.kind == "app":
+            if channel.is_idle:
+                self._update_idle_app_slot(channel.key, volume_percent=percent)
+                return
+            self._record_live_app_pref(channel.key, volume_percent=percent)
         if self._cast_backend.handles(channel.key):
             self._run_backend_action(lambda: self._cast_backend.set_volume(channel.key, percent))
             return
@@ -570,9 +599,11 @@ class MixerWindow(Adw.ApplicationWindow):
     def _handle_default_click(self, channel: AudioChannel) -> None:
         if self._cast_backend.handles(channel.key):
             return
-        if channel.kind == "app" and channel.is_idle:
-            self._update_idle_app_slot(channel.key, volume_percent=100)
-            return
+        if channel.kind == "app":
+            if channel.is_idle:
+                self._update_idle_app_slot(channel.key, volume_percent=100)
+                return
+            self._record_live_app_pref(channel.key, volume_percent=100)
         if channel.kind == "input":
             any_unmuted = any(not ch.muted for ch in self._state.inputs)
             others = [ch for ch in self._state.inputs if ch.key != channel.key and not ch.muted]
@@ -608,9 +639,11 @@ class MixerWindow(Adw.ApplicationWindow):
             self._mixer_view.sync(self._state, self._config)
 
     def _handle_mute_toggle(self, channel: AudioChannel, muted: bool) -> None:
-        if channel.kind == "app" and channel.is_idle:
-            self._update_idle_app_slot(channel.key, muted=muted)
-            return
+        if channel.kind == "app":
+            if channel.is_idle:
+                self._update_idle_app_slot(channel.key, muted=muted)
+                return
+            self._record_live_app_pref(channel.key, muted=muted)
         if self._cast_backend.handles(channel.key):
             self._run_backend_action(lambda: self._cast_backend.set_mute(channel.key, muted))
             return

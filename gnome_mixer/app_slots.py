@@ -69,6 +69,7 @@ def merge_rolling_apps(
     live_streams: tuple[AudioChannel, ...],
     now: float | None = None,
     min_slots: int = MIN_RECENT_APP_SLOTS,
+    seen_stream_indices: set[int] | None = None,
 ) -> tuple[list[RememberedApp], tuple[AudioChannel, ...], list[tuple[AudioChannel, RememberedApp]]]:
     """Update fixed-position app slots with live PipeWire streams.
 
@@ -79,13 +80,16 @@ def merge_rolling_apps(
       INACTIVE slot in place (leaving all other columns untouched).
     - If more than `min_slots` apps are simultaneously playing, all live apps are shown;
       once extra apps go idle, only inactive slots beyond `min_slots` are trimmed.
+    - When a remembered app opens a brand-new PipeWire stream at PipeWire's default
+      (100% unmuted) while the user had a custom saved volume/mute, restore the saved
+      volume/mute onto the new stream automatically.
 
     Returns:
       (updated_slots, display_channels, pending_to_apply)
-      where `pending_to_apply` lists (live_channel, slot) pairs whose user edited
-      volume/mute while the app was idle.
+      where `pending_to_apply` lists (live_channel, slot) pairs to apply to PipeWire.
     """
     ts = time.time() if now is None else now
+    known_indices = seen_stream_indices if seen_stream_indices is not None else set()
 
     # Collapse multiple simultaneous streams from the same normalized app into one live channel.
     live_by_key: dict[str, AudioChannel] = {}
@@ -125,9 +129,24 @@ def merge_rolling_apps(
             slot.display_name = live_ch.display_name
             slot.raw_name = live_ch.raw_name
             slot.last_active_ts = ts
-            if slot.pending_apply:
+
+            has_new_stream = any(idx not in known_indices for idx in live_ch.stream_indices)
+            has_saved_override = slot.volume_percent != 100 or slot.muted
+            stream_is_default = live_ch.volume_percent == 100 and not live_ch.muted
+
+            if slot.pending_apply or (has_new_stream and has_saved_override and stream_is_default):
                 pending_to_apply.append((live_ch, RememberedApp(**slot.__dict__)))
                 slot.pending_apply = False
+                # Keep displayed strip at saved level while PipeWire applies it (no flash to 100%).
+                live_by_key[skey] = AudioChannel(
+                    **{
+                        **live_ch.__dict__,
+                        "volume_percent": slot.volume_percent,
+                        "channel_percents": (slot.volume_percent, slot.volume_percent),
+                        "muted": slot.muted,
+                        "is_default": (slot.volume_percent == 100 and live_ch.is_default),
+                    }
+                )
             else:
                 slot.volume_percent = live_ch.volume_percent
                 slot.muted = live_ch.muted
