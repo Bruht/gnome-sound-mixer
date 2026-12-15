@@ -197,32 +197,65 @@ class AudioLevelMonitor:
         with self._lock:
             if not self._active:
                 return {}
-            levels: dict[str, float] = {}
-            for key, ch in self._channels.items():
-                if ch.muted:
-                    levels[key] = 0.0
-                    continue
-                meter = self._meters.get(key)
-                if meter is not None:
-                    levels[key] = meter.level
-                elif ch.is_network and "AUX" in ch.subtitle.upper():
-                    # Mirror the active wired output into a LAN speaker playing AUX.
-                    source_level = self._wired_aux_level_locked()
-                    levels[key] = source_level * (ch.volume_percent / 100.0)
-                else:
-                    levels[key] = 0.0
-            return levels
-
-    def _wired_aux_level_locked(self) -> float:
-        # Prefer an HDMI/analog wired output meter when present, else default sink.
-        best = 0.0
-        for key, ch in self._channels.items():
-            if ch.kind == "output" and not ch.is_network and not ch.muted:
-                if "hdmi" in key or "analog" in key or key == self._default_sink_key:
-                    meter = self._meters.get(key)
-                    if meter is not None:
-                        best = max(best, meter.level)
-        return best
+            raw_levels = {key: meter.level for key, meter in self._meters.items()}
+            return resolve_output_wave_levels(
+                channels=self._channels,
+                raw_levels=raw_levels,
+                default_sink_key=self._default_sink_key,
+            )
 
     def stop(self) -> None:
         self.set_active(False)
+
+
+def resolve_output_wave_levels(
+    channels: dict[str, AudioChannel],
+    raw_levels: dict[str, float],
+    default_sink_key: str = "",
+) -> dict[str, float]:
+    """Assign live wave levels so sound animates only on the physical output producing audio.
+
+    When a wired HDMI/analog output feeds a LAN Cast speaker currently in AUX mode,
+    transfer the wave from the intermediate wired sink to the physical Cast speaker.
+    """
+    aux_cast_keys = [
+        key
+        for key, ch in channels.items()
+        if ch.kind == "output" and ch.is_network and "AUX" in ch.subtitle.upper()
+    ]
+
+    # Identify the wired sink feeding the AUX cable (prefer HDMI/analog over virtual sinks).
+    aux_feeder_key: str | None = None
+    if aux_cast_keys:
+        for key, ch in channels.items():
+            if ch.kind == "output" and not ch.is_network and ("hdmi" in key or "analog" in key):
+                aux_feeder_key = key
+                break
+        if aux_feeder_key is None and default_sink_key in channels:
+            ch = channels[default_sink_key]
+            if ch.kind == "output" and not ch.is_network:
+                aux_feeder_key = default_sink_key
+
+    feeder_level = 0.0
+    if aux_feeder_key is not None:
+        feeder_ch = channels.get(aux_feeder_key)
+        if feeder_ch is not None and not feeder_ch.muted:
+            feeder_level = raw_levels.get(aux_feeder_key, 0.0)
+
+    levels: dict[str, float] = {}
+    for key, ch in channels.items():
+        if ch.muted:
+            levels[key] = 0.0
+            continue
+        if ch.is_network:
+            if key in aux_cast_keys and feeder_level > 0.0 and ch.volume_percent > 0:
+                vol_scale = 0.35 + 0.65 * (ch.volume_percent / 100.0)
+                levels[key] = min(1.0, feeder_level * vol_scale)
+            else:
+                levels[key] = 0.0
+        elif key == aux_feeder_key:
+            # Sound is physically exiting the downstream AUX Cast speaker, not this intermediate jack.
+            levels[key] = 0.0
+        else:
+            levels[key] = raw_levels.get(key, 0.0)
+    return levels

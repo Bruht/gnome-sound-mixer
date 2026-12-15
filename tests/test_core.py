@@ -374,6 +374,61 @@ class LevelMeterTests(unittest.TestCase):
         self.assertIn("--property=application.id=org.gnome.VolumeControl", cmd)
         self.assertIn("--stream-name=Peak detect", cmd)
 
+    def test_aux_cast_speaker_takes_wave_exclusively_from_wired_feeder(self) -> None:
+        from gnome_mixer.level_meter import resolve_output_wave_levels
+        from gnome_mixer.models import AudioChannel
+
+        speaker = AudioChannel(
+            "output", 1, "alsa_output.pci.hdmi-stereo", "Speaker", "Speaker", "Output",
+            100, (100, 100), False, True, False, True,
+        )
+        cetra = AudioChannel(
+            "output", 2, "omni_unified_cetra", "ROG Cetra", "ROG Cetra", "Output",
+            100, (100, 100), False, False, False, True,
+        )
+        home_max = AudioChannel(
+            "output", -1, "cast:homemax", "Home Max", "Home Max", "Network (AUX)",
+            50, (50,), False, False, True, True, is_network=True, max_volume_cap=100,
+        )
+
+        # Playing through HDMI->AUX->Home Max: ONLY Home Max gets the wave (Speaker stays quiet)
+        levels = resolve_output_wave_levels(
+            {speaker.key: speaker, cetra.key: cetra, home_max.key: home_max},
+            {speaker.key: 0.7, cetra.key: 0.0},
+            default_sink_key=speaker.key,
+        )
+        self.assertEqual(levels[speaker.key], 0.0)
+        self.assertGreater(levels[home_max.key], 0.4)
+        self.assertEqual(levels[cetra.key], 0.0)
+
+        # Playing through ROG Cetra earbuds: ONLY ROG Cetra gets the wave
+        levels_buds = resolve_output_wave_levels(
+            {speaker.key: speaker, cetra.key: cetra, home_max.key: home_max},
+            {speaker.key: 0.0, cetra.key: 0.6},
+            default_sink_key=cetra.key,
+        )
+        self.assertEqual(levels_buds[speaker.key], 0.0)
+        self.assertEqual(levels_buds[home_max.key], 0.0)
+        self.assertEqual(levels_buds[cetra.key], 0.6)
+
+        # Home Max muted while in AUX mode -> neither waves
+        home_max_muted = AudioChannel(**{**home_max.__dict__, "muted": True})
+        levels_muted = resolve_output_wave_levels(
+            {speaker.key: speaker, home_max.key: home_max_muted},
+            {speaker.key: 0.7},
+            default_sink_key=speaker.key,
+        )
+        self.assertEqual(levels_muted[speaker.key], 0.0)
+        self.assertEqual(levels_muted[home_max.key], 0.0)
+
+        # Without Home Max in AUX mode -> Speaker waves directly
+        levels_no_cast = resolve_output_wave_levels(
+            {speaker.key: speaker},
+            {speaker.key: 0.7},
+            default_sink_key=speaker.key,
+        )
+        self.assertEqual(levels_no_cast[speaker.key], 0.7)
+
 
 class ExclusiveInputTests(unittest.TestCase):
     def _make_input(self, key: str, muted: bool = False) -> object:
